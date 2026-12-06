@@ -48,6 +48,27 @@ public class ServerTests {
 
             HttpResponse<String> bad = get("/convert?from=XYZ&to=KZT&amount=1");
             check("unknown currency is 400", bad.statusCode() == 400);
+
+            // Metrics: the counter and the histogram count real requests, labelled by route template.
+            get("/nope-1");
+            get("/nope-2");
+            HttpResponse<String> metrics = get("/metrics");
+            String text = metrics.body();
+            check("metrics answers 200 in the Prometheus text format",
+                    metrics.statusCode() == 200
+                    && metrics.headers().firstValue("Content-Type").orElse("").startsWith("text/plain; version=0.0.4"));
+            check("metrics has a counter and a histogram",
+                    text.contains("# TYPE http_requests_total counter")
+                    && text.contains("# TYPE http_request_duration_seconds histogram"));
+            check("healthz request was counted",
+                    text.contains("http_requests_total{method=\"GET\",route=\"/healthz\",code=\"200\"} 1"));
+            check("histogram has buckets, a sum and a count",
+                    text.contains("http_request_duration_seconds_bucket{method=\"GET\",route=\"/healthz\",le=\"+Inf\"} 1")
+                    && text.contains("http_request_duration_seconds_count{method=\"GET\",route=\"/healthz\"} 1")
+                    && text.contains("http_request_duration_seconds_sum{method=\"GET\",route=\"/healthz\"}"));
+            check("unknown paths share one route label, not one series per URL",
+                    text.contains("route=\"unmatched\",code=\"404\"} 2")
+                    && !text.contains("nope-1"));
         } finally {
             server.stop(0);
         }
