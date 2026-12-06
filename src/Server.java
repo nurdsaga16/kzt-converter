@@ -15,8 +15,15 @@ public class Server {
     public static HttpServer makeServer(int port) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
 
-        server.createContext("/healthz", ex -> send(ex, 200, "ok"));
-        server.createContext("/rates", ex -> send(ex, 200, Converter.ratesText()));
+        // One Metrics filter on every context: each request is counted and timed in one place.
+        Metrics metrics = new Metrics();
+
+        server.createContext("/healthz", ex -> send(ex, 200, "ok")).getFilters().add(metrics);
+        server.createContext("/rates", ex -> send(ex, 200, Converter.ratesText())).getFilters().add(metrics);
+
+        // Prometheus refuses a Content-Type it does not know: this is the text format's own.
+        server.createContext("/metrics", ex -> send(ex, 200, metrics.render(),
+                "text/plain; version=0.0.4; charset=utf-8")).getFilters().add(metrics);
 
         server.createContext("/convert", ex -> {
             Map<String, String> q = query(ex.getRequestURI().getRawQuery());
@@ -35,7 +42,7 @@ public class Server {
             } catch (NumberFormatException e) {
                 send(ex, 400, "amount must be a number");
             }
-        });
+        }).getFilters().add(metrics);
 
         server.createContext("/", ex -> {
             if (ex.getRequestURI().getPath().equals("/")) {
@@ -43,7 +50,7 @@ public class Server {
             } else {
                 send(ex, 404, "not found");
             }
-        });
+        }).getFilters().add(metrics);
 
         return server;
     }
@@ -62,9 +69,13 @@ public class Server {
     }
 
     static void send(HttpExchange ex, int code, String body) {
+        send(ex, code, body, "text/plain; charset=utf-8");
+    }
+
+    static void send(HttpExchange ex, int code, String body, String contentType) {
         try {
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+            ex.getResponseHeaders().set("Content-Type", contentType);
             ex.sendResponseHeaders(code, bytes.length);
             try (OutputStream os = ex.getResponseBody()) {
                 os.write(bytes);
